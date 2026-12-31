@@ -1,7 +1,7 @@
 /**
  * @name YouTubePanel
  * @description Docked YouTube / YouTube Music controller for Discord, driven by a local yt-dlp + mpv sidecar.
- * @version 0.5.3
+ * @version 2.0.0
  * @author Taschid
  * @authorId 0
  */
@@ -154,136 +154,237 @@ function fmtTime(ms) {
 }
 
 const CSS = `
-#youtubepanel-root { position: fixed; inset: 0; pointer-events: none; z-index: 151; }
+#youtubepanel-root { position: fixed; inset: 0; pointer-events: none; z-index: 10000; }
 #youtubepanel-panel {
   position: fixed;
-  top: 12px;
+  top: 36px;
   right: var(--gap, 12px);
+  z-index: 10001;
   display: flex;
   flex-direction: column;
-  width: 420px;
-  background: rgba(47, 47, 47, 0.94);
-  backdrop-filter: blur(6px) saturate(110%);
-  color: #dbdee1;
-  border: var(--border-thickness, 2px) solid var(--border-subtle, rgba(255, 255, 255, 0.2));
+  width: 390px;
+  background: rgba(20, 21, 25, 0.94);
+  backdrop-filter: blur(16px) saturate(115%);
+  color: #e8e9ec;
+  border: var(--border-thickness, 2px) solid rgba(255, 255, 255, 0.28);
+  border-radius: 0;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
   box-sizing: border-box;
   pointer-events: auto;
+  transition: border-color var(--border-hover-transition, 0.2s ease);
+  font-family: var(--font, "DM Mono", ui-monospace, Consolas, monospace);
+  letter-spacing: -0.03em;
+  font-size: 13px;
+  -webkit-app-region: no-drag;
   overflow: visible;
-  font-family: var(--font, var(--font-primary, "gg sans", "Noto Sans", sans-serif));
 }
+#youtubepanel-panel::after {
+  content: 'youtube';
+  display: block;
+  color: #c8ccd4;
+  font-weight: var(--label-font-weight, 500);
+  position: absolute;
+  top: -11px;
+  left: 10px;
+  background-color: #141519;
+  padding: 0 5px;
+  z-index: 20;
+  font-size: 13px;
+  line-height: 1.3;
+  transition: color var(--border-hover-transition, 0.2s ease);
+}
+#youtubepanel-panel:hover { border-color: var(--accent-2, #ffffff); }
+#youtubepanel-panel:hover::after { color: var(--accent-2, #ffffff); }
 #youtubepanel-panel.yp-hidden { display: none; }
-.yp-edge { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; z-index: 4; }
+.yp-edge { position: absolute; left: -12px; top: 0; bottom: 0; width: 14px; z-index: 4; background: transparent; }
 .yp-resize { position: absolute; left: 0; right: 0; bottom: -5px; height: 10px; cursor: ns-resize; z-index: 5; }
-.yp-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 34px 16px 12px; }
-.yp-brand { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: #fff; }
-.yp-brand svg { color: #ff0033; }
-.yp-nav-right { display: flex; align-items: center; gap: 4px; }
+
+.yp-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px 12px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+.yp-navtabs { display: flex; align-items: center; gap: 4px; }
+.yp-navtab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-4, #8b909a);
+  font: inherit;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  padding: 3px 7px;
+  cursor: pointer;
+}
+.yp-navtab:hover { color: #ffffff; border-color: rgba(255, 255, 255, 0.18); }
+.yp-navtab.yp-on { background: var(--accent-2, #ffffff); color: #111111; border-color: var(--accent-2, #ffffff); font-weight: 700; }
+.yp-nav-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.yp-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-3, #b5bac1);
+  font: inherit;
+  font-size: 10px;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.yp-status-pill:hover { border-color: var(--accent-2, #ffffff); color: #ffffff; }
+.yp-dot { width: 6px; height: 6px; border-radius: 50%; background: #666; flex: 0 0 auto; }
+.yp-dot.yp-live { background: #ff3b5c; box-shadow: 0 0 8px rgba(255, 59, 92, 0.75); }
+.yp-dot.yp-standby { background: #1ed760; }
+.yp-dot.yp-warn { background: #f0b232; }
+
 .yp-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; border: 0; border-radius: 50%;
-  background: transparent; color: #b3b3b3; cursor: pointer;
+  width: 28px; height: 28px; border: 1px solid transparent; border-radius: 0;
+  background: transparent; color: var(--text-4, #9ea4ae); cursor: pointer; padding: 0;
 }
-.yp-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
-.yp-btn.yp-active { color: #ff4d6d; }
-.yp-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 16px 12px; gap: 10px; }
-.yp-now { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; overflow-y: auto; }
-.yp-cover { width: min(100%, 260px); aspect-ratio: 1 / 1; object-fit: cover; border-radius: 8px; background: #1f1f1f; }
-.yp-cover-empty { display: flex; align-items: center; justify-content: center; color: #555; }
-.yp-title { font-size: 18px; font-weight: 700; color: #fff; text-align: center; line-height: 1.25; }
-.yp-artist { font-size: 12px; color: #aaa; text-align: center; }
-.yp-progress-row { width: 100%; display: flex; flex-direction: column; gap: 2px; }
-.yp-progress { height: 12px; display: flex; align-items: center; cursor: pointer; }
-.yp-bar { position: relative; width: 100%; height: 3px; background: rgba(255, 255, 255, 0.24); }
-.yp-fill { position: absolute; left: 0; top: 0; height: 100%; background: #ff0033; }
-.yp-times { display: flex; justify-content: space-between; font-size: 9px; color: #8a8a8a; }
-.yp-controls { display: flex; align-items: center; justify-content: center; gap: 18px; width: 100%; }
-.yp-main { width: 56px; height: 56px; border-radius: 50%; background: #fff; color: #111; }
-.yp-main:hover { background: #f0f0f0; color: #111; }
-.yp-send { color: #1db954; }
-.yp-volume { display: flex; align-items: center; gap: 8px; width: 100%; color: #888; }
-.yp-volume input { flex: 1; accent-color: #ff0033; }
+.yp-btn:hover { color: #ffffff; border-color: rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.06); }
+.yp-btn.yp-active { color: #ff3b5c; }
+
+.yp-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 14px 16px 10px; gap: 10px; overflow: hidden; }
+.yp-now { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; overflow-y: auto; }
+.yp-cover { flex: 0 0 auto; aspect-ratio: 1 / 1; object-fit: cover; border-radius: 0; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.22); box-sizing: border-box; }
+.yp-cover-empty { display: flex; align-items: center; justify-content: center; color: #5c6370; }
+.yp-title { font-size: 15px; font-weight: 700; color: #ffffff; text-align: center; text-transform: uppercase; line-height: 1.25; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yp-artist { font-size: 11.5px; color: var(--text-4, #9ea4ae); text-align: center; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yp-progress-row { width: 100%; display: flex; flex-direction: column; gap: 5px; }
+.yp-progress { height: 14px; display: flex; align-items: center; cursor: pointer; }
+.yp-bar { position: relative; width: 100%; height: 4px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+.yp-fill { position: absolute; inset: 0; background: var(--accent-2, #ffffff); transform-origin: left center; will-change: transform; }
+.yp-progress:hover .yp-fill { background: #ff3b5c; }
+.yp-times { display: flex; justify-content: space-between; font-size: 10px; color: var(--text-4, #8b909a); font-variant-numeric: tabular-nums; }
+
+.yp-controls { display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; justify-items: center; width: 100%; padding-top: 2px; }
+.yp-controls .yp-btn { width: 34px; height: 34px; }
+.yp-main { width: 48px !important; height: 48px !important; border: 1px solid var(--accent-2, #ffffff) !important; background: var(--accent-2, #ffffff) !important; color: #111111 !important; }
+.yp-main:hover { background: #e2e4e8 !important; color: #111111 !important; }
+
+.yp-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
+}
+.yp-vol-label { font-size: 10px; color: var(--text-4, #8b909a); min-width: 44px; font-variant-numeric: tabular-nums; }
+.yp-vol-range {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  height: 14px;
+  background-color: transparent;
+  background-image: linear-gradient(#ffffff, #ffffff), linear-gradient(rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.18));
+  background-repeat: no-repeat;
+  background-position: 0 50%, 0 50%;
+  background-size: 70% 3px, 100% 3px;
+  cursor: pointer;
+}
+.yp-vol-range::-webkit-slider-runnable-track { height: 3px; background: transparent; }
+.yp-vol-range::-webkit-slider-thumb { -webkit-appearance: none; width: 8px; height: 12px; margin-top: -4.5px; background: #ffffff; border: 0; }
+.yp-bot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid rgba(30, 215, 96, 0.55);
+  background: rgba(30, 215, 96, 0.08);
+  color: #1ed760;
+  font: inherit;
+  font-size: 10px;
+  padding: 3px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.yp-bot-chip:hover { background: rgba(30, 215, 96, 0.18); border-color: #1ed760; }
+
 .yp-mini {
-  display: flex; align-items: center; gap: 8px; margin-top: auto;
-  padding: 8px; background: rgba(255, 255, 255, 0.05); border-radius: 6px; cursor: pointer;
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-top: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04); cursor: pointer;
 }
-.yp-mini img, .yp-mini-art { width: 34px; height: 34px; object-fit: cover; border-radius: 4px; background: #222; flex: 0 0 auto; }
+.yp-mini:hover { background: rgba(255, 255, 255, 0.08); }
+.yp-mini img, .yp-mini-art { width: 30px; height: 30px; object-fit: cover; border-radius: 0; background: #222; border: 1px solid rgba(255, 255, 255, 0.14); flex: 0 0 auto; }
 .yp-mini-main { min-width: 0; flex: 1; }
-.yp-mini-title { font-size: 11px; font-weight: 700; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.yp-mini-sub { font-size: 10px; color: #8a8a8a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.yp-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.yp-search-row { display: flex; gap: 8px; padding: 4px 0; }
-.yp-input {
-  flex: 1; min-width: 0; background: #262626; border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 4px; color: #fff; font: inherit; font-size: 12px; padding: 6px 8px; outline: none;
+.yp-mini-title { font-size: 11px; font-weight: 700; color: #ffffff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yp-mini-sub { font-size: 10px; color: var(--text-4, #8b909a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yp-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 2px; }
+.yp-search-row { display: flex; gap: 6px; padding: 2px 0; }
+.yp-input, .yp-select {
+  flex: 1; min-width: 0; width: 100%; box-sizing: border-box;
+  background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 0; color: #ffffff; font: inherit; font-size: 11.5px; padding: 6px 8px; outline: none;
 }
-.yp-input:focus { border-color: #ff0033; }
-.yp-select {
-  width: 100%; box-sizing: border-box; background: #262626; border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 4px; color: #fff; font: inherit; font-size: 12px; padding: 6px 8px; outline: none;
-}
-.yp-row { display: flex; align-items: center; gap: 8px; padding: 6px 4px; border-radius: 4px; cursor: pointer; }
-.yp-row:hover { background: rgba(255, 255, 255, 0.06); }
-.yp-row.yp-current { background: rgba(255, 0, 51, 0.10); }
-.yp-row img, .yp-row-art { width: 38px; height: 38px; object-fit: cover; border-radius: 3px; background: #222; flex: 0 0 auto; }
+.yp-input:focus, .yp-select:focus { border-color: var(--accent-2, #ffffff); }
+.yp-row { display: flex; align-items: center; gap: 9px; padding: 6px 6px; border: 1px solid transparent; border-radius: 0; cursor: pointer; }
+.yp-row:hover { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.14); }
+.yp-row.yp-current { background: rgba(255, 59, 92, 0.12); border-color: rgba(255, 59, 92, 0.35); }
+.yp-row img, .yp-row-art { width: 32px; height: 32px; object-fit: cover; border-radius: 0; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); flex: 0 0 auto; }
 .yp-row-main { min-width: 0; flex: 1; }
-.yp-row-title { font-size: 12px; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.yp-row-sub { font-size: 10px; color: #8a8a8a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.yp-row-btn { width: 26px; height: 26px; border: 0; background: transparent; color: #777; cursor: pointer; flex: 0 0 auto; }
-.yp-row-btn:hover { color: #fff; }
-.yp-empty { padding: 26px 12px; text-align: center; color: #888; font-size: 12px; line-height: 1.5; }
+.yp-row-title { font-size: 11.5px; color: #ffffff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yp-row-sub { font-size: 10px; color: var(--text-4, #8b909a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+.yp-row-btn { width: 24px; height: 24px; border: 0; background: transparent; color: #8b909a; cursor: pointer; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }
+.yp-row-btn:hover { color: #ffffff; }
+.yp-empty { padding: 24px 10px; text-align: center; color: var(--text-4, #8b909a); font-size: 11.5px; line-height: 1.5; }
 .yp-error { color: #f0b232; font-size: 10.5px; line-height: 1.35; word-break: break-word; }
-.yp-notice { color: #1db954; font-size: 10.5px; line-height: 1.35; word-break: break-word; }
-.yp-label { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: #888; }
-.yp-hint { font-size: 10.5px; line-height: 1.4; color: #888; word-break: break-word; }
-.yp-ok { color: #1db954; }
+.yp-notice { color: #1ed760; font-size: 10.5px; line-height: 1.35; word-break: break-word; }
+.yp-label { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-4, #8b909a); }
+.yp-hint { font-size: 10.5px; line-height: 1.45; color: var(--text-4, #8b909a); word-break: break-word; }
+.yp-ok { color: #1ed760; }
 .yp-bad { color: #f0b232; }
 .yp-primary {
-  align-self: flex-start; border: 0; border-radius: 999px; background: #1db954;
-  color: #0b0b0b; font: inherit; font-size: 12px; font-weight: 700; padding: 7px 16px; cursor: pointer;
+  align-self: flex-start; border: 1px solid var(--accent-2, #ffffff); border-radius: 0; background: var(--accent-2, #ffffff);
+  color: #111111; font: inherit; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 6px 14px; cursor: pointer;
 }
+.yp-primary:hover { background: #e2e4e8; }
 .yp-primary:disabled { opacity: 0.5; cursor: default; }
-.yp-textbtn { border: 0; background: transparent; color: #1db954; font: inherit; font-size: 11.5px; padding: 4px 2px; cursor: pointer; }
-.yp-textbtn:hover { color: #1ed760; }
-.yp-row2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.yp-sep { height: 1px; background: rgba(255, 255, 255, 0.08); margin: 6px 0; }
+.yp-textbtn { border: 1px solid rgba(255, 255, 255, 0.16); background: transparent; color: var(--text-2, #e8e9ec); font: inherit; font-size: 10.5px; padding: 4px 8px; cursor: pointer; }
+.yp-textbtn:hover { border-color: var(--accent-2, #ffffff); color: #ffffff; }
+.yp-row2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.yp-sep { height: 1px; background: rgba(255, 255, 255, 0.1); margin: 6px 0; }
 .yp-menu {
-  position: absolute; top: 46px; right: 16px; z-index: 20; width: 210px; box-sizing: border-box;
-  padding: 8px; background: #1c1c1c; border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  position: absolute; top: 42px; right: 10px; z-index: 30; width: 220px; box-sizing: border-box;
+  padding: 6px; background: rgba(16, 17, 21, 0.96); border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 0; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
 }
 .yp-menu-item {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  width: 100%; box-sizing: border-box; padding: 8px 10px; border: 0; border-radius: 6px;
-  background: transparent; color: #e6e6e6; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+  width: 100%; box-sizing: border-box; padding: 7px 8px; border: 0; border-radius: 0;
+  background: transparent; color: #e6e6e6; font: inherit; font-size: 11.5px; text-align: left; cursor: pointer;
 }
-.yp-menu-item:hover { background: rgba(255, 255, 255, 0.06); }
-.yp-menu-sep { height: 1px; background: rgba(255, 255, 255, 0.08); margin: 6px 4px; }
-.yp-botmenu-backdrop { position: absolute; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.45); }
+.yp-menu-item:hover { background: rgba(255, 255, 255, 0.09); color: #ffffff; }
+.yp-menu-sep { height: 1px; background: rgba(255, 255, 255, 0.1); margin: 5px 2px; }
+.yp-botmenu-backdrop { position: absolute; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.5); }
 .yp-botmenu {
-  position: absolute; left: 10px; right: 10px; bottom: 92px; z-index: 30;
-  max-height: calc(100% - 104px); overflow-y: auto; box-sizing: border-box;
-  padding: 8px; background: #1c1c1c; border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+  position: absolute; left: 10px; right: 10px; bottom: 52px; z-index: 30;
+  max-height: calc(100% - 96px); overflow-y: auto; box-sizing: border-box;
+  padding: 8px; background: rgba(16, 17, 21, 0.97); border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 0; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
 }
-.yp-botmenu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 8px; }
-.yp-botmenu-title { font-size: 12.5px; font-weight: 700; color: #fff; }
+.yp-botmenu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.1); margin-bottom: 4px; }
+.yp-botmenu-title { font-size: 12px; font-weight: 700; color: #ffffff; }
 .yp-botmenu-sub { font-size: 10px; color: #8a8a8a; margin-top: 1px; }
-.yp-botmenu-notice { padding: 0 8px 8px; font-size: 10.5px; line-height: 1.35; word-break: break-word; }
+.yp-botmenu-notice { padding: 0 6px 6px; font-size: 10.5px; line-height: 1.35; word-break: break-word; }
 .yp-botmenu-item {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  width: 100%; box-sizing: border-box; padding: 7px 8px; border: 0; border-radius: 6px;
-  background: transparent; color: #e6e6e6; font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+  width: 100%; box-sizing: border-box; padding: 6px 8px; border: 0; border-radius: 0;
+  background: transparent; color: #e6e6e6; font: inherit; font-size: 11.5px; text-align: left; cursor: pointer;
 }
-.yp-botmenu-item:hover { background: rgba(255, 255, 255, 0.07); }
+.yp-botmenu-item:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
 .yp-botmenu-item > span:first-child { min-width: 0; }
-.yp-botmenu-cmd {
-  max-width: 62%; overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace;
-  font-size: 10px; color: #8f8f8f; text-align: right;
-}
+.yp-botmenu-cmd { max-width: 58%; overflow-wrap: anywhere; font-size: 10px; color: #8f8f8f; text-align: right; }
 .yp-botmenu-custom { display: flex; flex-direction: column; gap: 6px; padding: 6px 4px 2px; }
 .yp-botmenu-custom-row { display: flex; align-items: center; gap: 8px; }
 .yp-settings { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 2px 0 12px; }
-.yp-template-list { display: flex; flex-direction: column; gap: 8px; padding: 2px 0; }
+.yp-template-list { display: flex; flex-direction: column; gap: 6px; padding: 2px 0; }
 .yp-template-row { display: flex; flex-direction: column; gap: 3px; }
 `;
 
@@ -393,6 +494,75 @@ class YouTubePanel {
   repeat(state) { return this.api("/repeat", { method: "POST", body: state ? { state } : {} }); }
   stop() { return this.api("/stop", { method: "POST" }); }
   clearQueue() { return this.api("/clear", { method: "POST" }); }
+
+  subscribe(onState, onError) {
+    let closed = false;
+    let controller = null;
+    let retryTimer = 0;
+    let retryMs = 1000;
+
+    const connect = async () => {
+      if (closed) return;
+      const base = String(this.settings.sidecarUrl || DEFAULT_SETTINGS.sidecarUrl).replace(/\/+$/, "");
+      const token = String(this.settings.sidecarToken || DEFAULT_SETTINGS.sidecarToken);
+      controller = typeof AbortController === "function" ? new AbortController() : null;
+      try {
+        const res = await fetch(base + "/events", {
+          method: "GET",
+          headers: {
+            "X-Panel-Token": token,
+            "Accept": "text/event-stream",
+          },
+          cache: "no-store",
+          signal: controller ? controller.signal : undefined,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error("sidecar SSE HTTP " + res.status);
+        }
+        retryMs = 1000;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        while (!closed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() || "";
+          for (const frame of frames) {
+            if (!frame) continue;
+            const lines = frame.split(/\r?\n/);
+            let dataText = "";
+            for (const line of lines) {
+              if (line.startsWith("data:")) {
+                dataText += (dataText ? "\n" : "") + line.slice(5).trimStart();
+              }
+            }
+            if (!dataText) continue;
+            try {
+              const parsed = JSON.parse(dataText);
+              if (!closed) onState(parsed);
+            } catch {}
+          }
+        }
+      } catch (e) {
+        if (closed) return;
+        const msg = e?.name === "AbortError" ? "" : (e?.message || ("sidecar offline at " + base));
+        if (msg && onError) onError(msg);
+      }
+      if (!closed) {
+        retryTimer = setTimeout(connect, retryMs);
+        retryMs = Math.min(8000, retryMs * 2);
+      }
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      clearTimeout(retryTimer);
+      try { controller?.abort(); } catch {}
+    };
+  }
 
   // --------------------------------------------------------- discord bridge
   musicBotProfile() {
@@ -519,15 +689,26 @@ class YouTubePanel {
   // -------------------------------------------------------------- lifecycle
   registerPanel() {
     try {
+      const api = { hide: () => this.hidePanel(), show: () => this.showPanel() };
+      window.__jcodePanels = window.__jcodePanels || {};
+      window.__jcodePanels.youtube = api;
       window.__panelRegistry = window.__panelRegistry || {};
-      window.__panelRegistry.youtube = { hide: () => this.hidePanel() };
+      window.__panelRegistry.youtube = api;
     } catch {}
   }
 
   unregisterPanel() {
-    try {
-      if (window.__panelRegistry) delete window.__panelRegistry.youtube;
-    } catch {}
+    try { if (window.__jcodePanels) delete window.__jcodePanels.youtube; } catch {}
+    try { if (window.__panelRegistry) delete window.__panelRegistry.youtube; } catch {}
+  }
+
+  showPanel() {
+    if (this.settings.visible) return;
+    this.settings.visible = true;
+    this.hideOtherPanels();
+    this.save();
+    try { document.querySelectorAll("#youtubepanel-panel").forEach((el) => el.classList.remove("yp-hidden")); } catch {}
+    this._bump?.();
   }
 
   hidePanel() {
@@ -539,25 +720,28 @@ class YouTubePanel {
   }
 
   hideOtherPanels() {
-    try {
-      const reg = window.__panelRegistry || {};
+    for (const reg of [window.__jcodePanels, window.__panelRegistry]) {
+      if (!reg) continue;
       for (const key of Object.keys(reg)) {
         if (key === "youtube") continue;
         try { reg[key]?.hide?.(); } catch {}
       }
-    } catch {}
+    }
   }
 
   togglePanel() {
-    this.settings.visible = !this.settings.visible;
-    if (this.settings.visible) this.hideOtherPanels();
-    this.save();
-    try {
-      document.querySelectorAll("#youtubepanel-panel").forEach((el) => {
-        el.classList.toggle("yp-hidden", !this.settings.visible);
-      });
-    } catch {}
-    this._bump?.();
+    if (this.settings.visible) this.hidePanel();
+    else this.showPanel();
+  }
+
+  switchToSpotify() {
+    const sp = window.__jcodePanels?.spotify || window.__panelRegistry?.spotify;
+    if (sp && typeof sp.show === "function") {
+      this.hidePanel();
+      sp.show();
+      return true;
+    }
+    return false;
   }
 
   startHotkey() {
@@ -763,52 +947,102 @@ function App({ plugin }) {
   const [botNotice, setBotNotice] = useState(null);
   const [customCommand, setCustomCommand] = useState("");
   const [showCustomCommand, setShowCustomCommand] = useState(false);
-  const [, setTick] = useState(0);
   const fetchedAt = useRef(0);
   const volTimer = useRef(0);
+  const noticeTimer = useRef(0);
+  const pollInFlight = useRef(false);
   const volumeInit = useRef(false);
+  const progressFillRef = useRef(null);
+  const elapsedRef = useRef(null);
+  const playbackRef = useRef({ basePos: 0, duration: 0, fetchedAt: 0, isPlaying: false });
+  const isVisible = !!plugin.settings.visible;
+  const isPlaying = !!state?.isPlaying;
+  const sidecarUrl = String(plugin.settings.sidecarUrl || DEFAULT_SETTINGS.sidecarUrl);
+  const sidecarToken = String(plugin.settings.sidecarToken || DEFAULT_SETTINGS.sidecarToken);
 
   useEffect(() => {
     plugin._bump = force;
     return () => { if (plugin._bump === force) plugin._bump = null; };
   }, []);
 
+  useEffect(() => () => {
+    clearTimeout(volTimer.current);
+    clearTimeout(noticeTimer.current);
+  }, []);
+
+  const applyState = (raw) => {
+    if (!raw || typeof raw !== "object") return false;
+    const next = raw.state && typeof raw.state === "object" ? raw.state : raw;
+    if (!("isPlaying" in next) && !("track" in next) && !("queue" in next)) return false;
+    fetchedAt.current = Date.now();
+    const dur = Number(next.duration || next.track?.duration || 0);
+    const pos = Number(next.position || 0);
+    playbackRef.current = {
+      basePos: pos,
+      duration: dur,
+      fetchedAt: fetchedAt.current,
+      isPlaying: !!next.isPlaying,
+    };
+    setState(next);
+    setHealth({
+      mpv: next.mpv,
+      mpvAvailable: next.mpvAvailable,
+      mpvState: next.mpvState,
+      ytdlp: next.ytdlp,
+      mpvError: next.mpvError,
+    });
+    setError(next.mpvError && !next.mpv ? next.mpvError : null);
+    return true;
+  };
+
   const refresh = async () => {
+    if (pollInFlight.current) return;
+    pollInFlight.current = true;
     try {
       const next = await plugin.state();
-      fetchedAt.current = Date.now();
-      setState(next);
-      setHealth({ mpv: next.mpv, ytdlp: next.ytdlp, mpvError: next.mpvError });
-      setError(next.mpvError && !next.mpv ? next.mpvError : null);
+      applyState(next);
     } catch (e) {
       setError(e?.message || "sidecar offline");
+    } finally {
+      pollInFlight.current = false;
     }
   };
 
   useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const next = await plugin.state();
-        if (!alive) return;
-        fetchedAt.current = Date.now();
-        setState(next);
-        setHealth({ mpv: next.mpv, ytdlp: next.ytdlp, mpvError: next.mpvError });
-        setError(next.mpvError && !next.mpv ? next.mpvError : null);
-      } catch (e) {
-        if (!alive) return;
-        setError(e?.message || "sidecar offline");
-      }
-    };
-    load();
-    const id = setInterval(load, 1000);
-    return () => { alive = false; clearInterval(id); };
-  }, []);
+    if (!isVisible) return;
+    return plugin.subscribe(
+      (next) => { applyState(next); },
+      (errMsg) => { setError(errMsg || "sidecar offline"); }
+    );
+  }, [isVisible, sidecarUrl, sidecarToken]);
 
   useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 500);
-    return () => clearInterval(id);
-  }, []);
+    const syncBar = () => {
+      const p = playbackRef.current;
+      const elapsed = p.isPlaying ? Math.max(0, Date.now() - p.fetchedAt) / 1000 : 0;
+      const pos = Math.min(p.duration || Number.MAX_SAFE_INTEGER, p.basePos + elapsed);
+      const ratio = p.duration > 0 ? Math.max(0, Math.min(1, pos / p.duration)) : 0;
+      if (progressFillRef.current) {
+        progressFillRef.current.style.transform = "scaleX(" + ratio + ")";
+      }
+      if (elapsedRef.current) {
+        const sec = Math.max(0, Math.floor(pos));
+        if (elapsedRef.current.dataset.sec !== String(sec)) {
+          elapsedRef.current.dataset.sec = String(sec);
+          elapsedRef.current.textContent = fmtTime(sec * 1000);
+        }
+      }
+    };
+    syncBar();
+    if (!isVisible || !isPlaying || view !== "now") return;
+    let rafId = 0;
+    const step = () => {
+      syncBar();
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [isVisible, isPlaying, view, state]);
 
   useEffect(() => {
     if (!botMenuOpen) return;
@@ -839,7 +1073,7 @@ function App({ plugin }) {
     duration || Number.MAX_SAFE_INTEGER,
     basePos + (state?.isPlaying ? Math.max(0, Date.now() - fetchedAt.current) / 1000 : 0)
   );
-  const pct = duration ? Math.max(0, Math.min(100, (position / duration) * 100)) : 0;
+  const ratio = duration ? Math.max(0, Math.min(1, position / duration)) : 0;
   const cover = track?.thumbnail || "";
   // Match SpotifyPanel's full-bleed artwork sizing: width-bound in full-height
   // mode, height-bound when the panel is manually resized.
@@ -854,15 +1088,16 @@ function App({ plugin }) {
 
   const flashNotice = (text, ms = 4000) => {
     setNotice(text);
-    setTimeout(() => setNotice(""), ms);
+    clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(""), ms);
   };
 
   const run = async (fn) => {
     if (busy) return;
     setBusy(true);
     try {
-      await fn();
-      await refresh();
+      const res = await fn();
+      if (!applyState(res)) await refresh();
     } catch (e) {
       setError(e?.message || "command failed");
     } finally {
@@ -880,9 +1115,11 @@ function App({ plugin }) {
     const next = Math.max(0, Math.min(100, Math.round(value)));
     setVolume(next);
     plugin.settings.volume = next;
-    plugin.save();
     clearTimeout(volTimer.current);
-    volTimer.current = setTimeout(() => { plugin.setVolume(next).catch(() => {}); }, 160);
+    volTimer.current = setTimeout(() => {
+      plugin.save();
+      plugin.setVolume(next).catch(() => {});
+    }, 160);
   };
 
   const seek = (e) => {
@@ -910,13 +1147,13 @@ function App({ plugin }) {
 
   const playTrack = async (t) => {
     if (!t?.url) return;
-    await run(() => plugin.play({ url: t.url }));
+    await run(() => plugin.play({ url: t.url, track: t }));
     setView("now");
   };
 
   const addQueue = async (t) => {
     if (!t?.url) return;
-    await run(() => plugin.addQueue({ url: t.url }));
+    await run(() => plugin.addQueue({ url: t.url, track: t }));
     flashNotice("added to queue");
   };
 
@@ -1030,6 +1267,32 @@ function App({ plugin }) {
   const startCommand = 'start "" "%APPDATA%\\BetterDiscord\\plugins\\tools\\youtube-sidecar\\start-youtube-panel.cmd"';
 
   // ---------------------------------------------------------------- views
+  const footerBar = h("div", { className: "yp-footer" },
+    h("span", { className: "yp-vol-label" }, "VOL " + volume + "%"),
+    h("input", {
+      className: "yp-vol-range",
+      type: "range",
+      min: 0,
+      max: 100,
+      step: 1,
+      value: volume,
+      style: { backgroundSize: volume + "% 3px, 100% 3px" },
+      onChange: (e) => changeVolume(Number(e.target.value)),
+    }),
+    h("button", {
+      className: "yp-bot-chip",
+      title: "Send " + botProfile.prefix + "play (right-click for bot menu)",
+      onClick: async () => {
+        if (!track) { flashNotice("nothing playing", 2500); return; }
+        await sendBotCommand("play");
+      },
+      onContextMenu: (e) => {
+        e.preventDefault(); e.stopPropagation();
+        setMenuOpen(false); setShowCustomCommand(false); setBotNotice(null); setBotMenuOpen(true);
+      },
+    }, botProfile.prefix + "play")
+  );
+
   const miniBar = h("div", {
     className: "yp-mini",
     title: "Back to player",
@@ -1037,74 +1300,50 @@ function App({ plugin }) {
   },
     cover ? h("img", { src: cover, alt: "" }) : h("div", { className: "yp-mini-art" }),
     h("div", { className: "yp-mini-main" },
-      h("div", { className: "yp-mini-title" }, track ? track.title : "Nothing playing"),
-      h("div", { className: "yp-mini-sub" }, track ? (track.artist || "YouTube") : "start the sidecar")),
+      h("div", { className: "yp-mini-title" }, track ? track.title : "nothing playing"),
+      h("div", { className: "yp-mini-sub" }, track ? (track.artist || "YouTube") : "sidecar ready")),
     h("button", {
       className: "yp-btn",
       title: state?.isPlaying ? "Pause" : "Play",
       onClick: (e) => { e.stopPropagation(); togglePlay(); },
-    }, icon(state?.isPlaying ? "pause" : "play", 16)),
-    h("button", {
-      className: "yp-btn",
-      title: "Search",
-      onClick: (e) => { e.stopPropagation(); setView("search"); },
-    }, icon("search", 16))
+    }, icon(state?.isPlaying ? "pause" : "play", 15))
   );
 
   const nowNode = h("div", { className: "yp-body" },
     h("div", { className: "yp-now" },
       cover
         ? h("img", { className: "yp-cover", src: cover, alt: "", style: { width: artSize + "px", height: artSize + "px" } })
-        : h("div", { className: "yp-cover yp-cover-empty", style: { width: artSize + "px", height: artSize + "px" } }, icon("youtube", 54)),
-      h("div", { className: "yp-title" }, track ? track.title : "Nothing playing"),
-      h("div", { className: "yp-artist" }, track ? (track.artist || "YouTube") : "Start the sidecar and search"),
+        : h("div", { className: "yp-cover yp-cover-empty", style: { width: artSize + "px", height: artSize + "px" } }, icon("youtube", 44)),
+      h("div", { className: "yp-title", title: track?.title || "" }, track ? track.title : "nothing playing"),
+      h("div", { className: "yp-artist" }, track ? (track.artist || "YouTube") : "search or paste a url"),
       h("div", { className: "yp-progress-row" },
         h("div", { className: "yp-progress", onClick: seek },
           h("div", { className: "yp-bar" },
-            h("div", { className: "yp-fill", style: { width: pct + "%" } }))),
+            h("div", { className: "yp-fill", ref: progressFillRef, style: { transform: "scaleX(" + ratio + ")" } }))),
         h("div", { className: "yp-times" },
-          h("span", null, fmtTime(position * 1000)),
+          h("span", { ref: elapsedRef }, fmtTime(position * 1000)),
           h("span", null, fmtTime(duration * 1000)))),
       h("div", { className: "yp-controls" },
         h("button", {
           className: "yp-btn" + (state?.shuffle ? " yp-active" : ""),
           title: "Shuffle",
           onClick: () => run(() => plugin.shuffle()),
-        }, icon("shuffle", 18)),
-        h("button", { className: "yp-btn", title: "Previous", onClick: () => run(() => plugin.previous()) }, icon("prev", 22)),
+        }, icon("shuffle", 17)),
+        h("button", { className: "yp-btn", title: "Previous", onClick: () => run(() => plugin.previous()) }, icon("prev", 20)),
         h("button", {
           className: "yp-btn yp-main",
           title: state?.isPlaying ? "Pause" : "Play",
           onClick: togglePlay,
-        }, icon(state?.isPlaying ? "pause" : "play", 24)),
-        h("button", { className: "yp-btn", title: "Next", onClick: () => run(() => plugin.next()) }, icon("next", 22)),
+        }, icon(state?.isPlaying ? "pause" : "play", 22)),
+        h("button", { className: "yp-btn", title: "Next", onClick: () => run(() => plugin.next()) }, icon("next", 20)),
         h("button", {
           className: "yp-btn" + (state?.repeat && state.repeat !== "off" ? " yp-active" : ""),
           title: state?.repeat === "one" ? "Repeat one" : "Repeat",
           onClick: () => run(() => plugin.repeat()),
-        }, icon("repeat", 18)),
-        h("button", {
-          className: "yp-btn yp-send",
-          title: "Send play to your music channel - right-click for more",
-          onClick: async () => {
-            if (!track) { flashNotice("nothing playing", 3000); return; }
-            await sendBotCommand("play");
-          },
-          onContextMenu: (e) => {
-            e.preventDefault(); e.stopPropagation();
-            setMenuOpen(false); setShowCustomCommand(false); setBotNotice(null); setBotMenuOpen(true);
-          },
-        }, icon("send", 18))),
-      h("div", { className: "yp-volume" },
-        icon("volume", 14),
-        h("input", {
-          type: "range", min: 0, max: 100, step: 1, value: volume,
-          onChange: (e) => changeVolume(Number(e.target.value)),
-        }))
+        }, icon("repeat", 17)))
     ),
     notice ? h("div", { className: "yp-notice" }, notice) : null,
-    error ? h("div", { className: "yp-error" }, error) : null,
-    miniBar
+    error ? h("div", { className: "yp-error" }, error) : null
   );
 
   const row = (t, key, onPlay, onQueue, index, current) => h("div", {
@@ -1156,8 +1395,7 @@ function App({ plugin }) {
           ? results.map((t) => row(t, t.id || t.url, () => playTrack(t), addQueue))
           : h("div", { className: "yp-empty" }, "No matches")),
     notice ? h("div", { className: "yp-notice" }, notice) : null,
-    error ? h("div", { className: "yp-error" }, error) : null,
-    miniBar
+    error ? h("div", { className: "yp-error" }, error) : null
   );
 
   const queueNode = h("div", { className: "yp-body" },
@@ -1176,16 +1414,21 @@ function App({ plugin }) {
           ))
         : h("div", { className: "yp-empty" }, "Queue is empty.")),
     notice ? h("div", { className: "yp-notice" }, notice) : null,
-    error ? h("div", { className: "yp-error" }, error) : null,
-    miniBar
+    error ? h("div", { className: "yp-error" }, error) : null
   );
 
   const settingsNode = h("div", { className: "yp-body" },
     h("div", { className: "yp-settings" },
       h("div", { className: "yp-label" }, "YouTube sidecar"),
       h("div", { className: "yp-row2" },
-        h("span", { className: "yp-hint " + (health?.mpv ? "yp-ok" : "yp-bad") },
-          health ? (health.mpv ? "mpv connected" : "mpv missing") : "checking..."),
+        h("span", { className: "yp-hint " + ((health?.mpv || health?.mpvState === "standby" || health?.mpvAvailable) ? "yp-ok" : "yp-bad") },
+          health
+            ? (health.mpv
+              ? "mpv running"
+              : (health.mpvState === "standby" || health.mpvAvailable)
+                ? "mpv standby (lazy)"
+                : "mpv missing")
+            : "checking..."),
         h("span", { className: "yp-hint" }, "yt-dlp: " + (health?.ytdlp || "?") )),
       h("div", { className: "yp-hint" },
         "Run tools/youtube-sidecar/start-youtube-panel.cmd. Requires Node, yt-dlp and mpv."),
@@ -1319,40 +1562,60 @@ function App({ plugin }) {
       ]
     : null;
 
+  const topOff = Math.max(36, Number(plugin.settings.topOffset) || 36);
+  const statusLabel = error
+    ? "offline"
+    : health?.mpv
+      ? (state?.isPlaying ? "playing" : "mpv")
+      : (health?.mpvState === "standby" || health?.mpvAvailable)
+        ? "standby"
+        : "checking";
+  const dotClass = error
+    ? "yp-warn"
+    : (state?.isPlaying ? "yp-live" : ((health?.mpv || health?.mpvState === "standby" || health?.mpvAvailable) ? "yp-standby" : ""));
+
   return h("div", {
     id: "youtubepanel-panel",
     className: (plugin.settings.visible ? "" : "yp-hidden"),
     style: {
-      width: (Number(plugin.settings.width) || 420) + "px",
+      width: (Number(plugin.settings.width) || 390) + "px",
       ...(plugin.settings.fullHeight
-        ? { bottom: (Number(plugin.settings.topOffset) || 12) + "px" }
-        : { height: (Number(plugin.settings.height) || 330) + "px" }),
-      top: (Number(plugin.settings.topOffset) || 12) + "px",
+        ? { bottom: "12px" }
+        : { height: (Number(plugin.settings.height) || 460) + "px" }),
+      top: topOff + "px",
     },
   },
     h("div", { className: "yp-edge", onMouseDown: (e) => { e.preventDefault(); e.stopPropagation(); } }),
     h("div", { className: "yp-resize", onMouseDown: (e) => startResize(e, plugin) }),
     h("div", { className: "yp-nav" },
-      h("button", {
-        className: "yp-btn",
-        title: view === "now" ? "Search" : "Back to player",
-        onClick: () => setView(view === "now" ? "search" : "now"),
-      }, icon("back", 20)),
-      h("div", { className: "yp-brand" }, icon("youtube", 18), h("span", null, "YouTube")),
+      h("div", { className: "yp-navtabs" },
+        h("button", { className: "yp-navtab" + (view === "now" ? " yp-on" : ""), onClick: () => setView("now") }, "now"),
+        h("button", { className: "yp-navtab" + (view === "search" ? " yp-on" : ""), onClick: () => setView("search") }, "find"),
+        h("button", { className: "yp-navtab" + (view === "queue" ? " yp-on" : ""), onClick: () => setView("queue") }, "q")),
       h("div", { className: "yp-nav-right" },
+        h("button", {
+          className: "yp-status-pill",
+          title: "Sidecar status / settings",
+          onClick: () => setView(view === "settings" ? "now" : "settings"),
+        },
+          h("span", { className: "yp-dot " + dotClass }),
+          h("span", null, statusLabel)),
         h("button", {
           className: "yp-btn" + (menuOpen ? " yp-active" : ""),
           title: "More",
           onClick: () => setMenuOpen(!menuOpen),
-        }, icon("dotsVertical", 18)))),
+        }, icon("dotsVertical", 16)))),
     menuOpen
       ? h("div", { className: "yp-menu" },
-          h("button", { className: "yp-menu-item", onClick: () => { setMenuOpen(false); setView("search"); } },
-            h("span", null, "Search"), icon("search", 14)),
-          h("button", { className: "yp-menu-item", onClick: () => { setMenuOpen(false); setView("queue"); } },
-            h("span", null, "Queue"), icon("queue", 14)),
           h("button", { className: "yp-menu-item", onClick: () => { setMenuOpen(false); setView("settings"); } },
             h("span", null, "Panel settings"), icon("dotsVertical", 14)),
+          h("button", {
+            className: "yp-menu-item",
+            onClick: () => {
+              setMenuOpen(false);
+              if (!plugin.switchToSpotify()) flashNotice("SpotifyPanel not loaded", 2500);
+            },
+          }, h("span", null, "Switch to Spotify"), icon("external", 14)),
           h("div", { className: "yp-menu-sep" }),
           h("button", { className: "yp-menu-item", onClick: () => { setMenuOpen(false); run(() => plugin.stop()); } },
             h("span", null, "Stop playback"), icon("close", 14)),
@@ -1366,6 +1629,7 @@ function App({ plugin }) {
         : view === "settings"
           ? settingsNode
           : nowNode,
+    view === "now" ? footerBar : miniBar,
     botMenuNode
   );
 }
@@ -1376,13 +1640,13 @@ function startResize(e, plugin) {
   const startY = e.clientY;
   const startH = Number(plugin.settings.height) || 330;
   const move = (ev) => {
-    plugin.settings.height = Math.max(180, Math.min(560, startH + (startY - ev.clientY)));
-    plugin.save();
+    plugin.settings.height = Math.max(180, Math.min(560, startH + (ev.clientY - startY)));
     plugin._bump?.();
   };
   const up = () => {
     window.removeEventListener("mousemove", move);
     window.removeEventListener("mouseup", up);
+    plugin.save();
   };
   window.addEventListener("mousemove", move);
   window.addEventListener("mouseup", up);

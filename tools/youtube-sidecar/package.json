@@ -1,6 +1,6 @@
 {
   "name": "youtube-panel-sidecar",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Local yt-dlp + mpv sidecar for the YouTubePanel BetterDiscord plugin",
   "main": "sidecar.js",

@@ -27,6 +27,7 @@ const DEFAULTS = {
   ytdlpPath: "yt-dlp",
   volume: 70,
   searchLimit: 15,
+  mpvIdleSeconds: 300,
 };
 
 function loadConfig() {
@@ -51,6 +52,7 @@ function loadConfig() {
   cfg.token = String(cfg.token || DEFAULTS.token);
   cfg.volume = Math.max(0, Math.min(100, Number(cfg.volume) || 70));
   cfg.searchLimit = Math.max(1, Math.min(30, Number(cfg.searchLimit) || 15));
+  cfg.mpvIdleSeconds = Math.max(30, Math.min(3600, Number(cfg.mpvIdleSeconds) || 300));
   cfg.mpvPath = findMpvPath(cfg.mpvPath);
   return cfg;
 }
@@ -227,15 +229,108 @@ const queue = new Queue();
 let currentTrack = null;
 let mpv = null;
 let mpvReady = false;
+let mpvAvailable = false;
 let mpvError = "";
 let mpvRequestId = 0;
 const mpvPending = new Map();
+let mpvIdleTimer = null;
 let ytdlpVersion = "unknown";
 let playGeneration = 0;
 let advancing = false;
 let pausedPosition = 0;
 let isPaused = false;
 let volume = CONFIG.volume;
+const mpvCached = { pause: null, duration: null };
+const STREAM_CACHE_TTL_MS = 5 * 60 * 1000;
+const STREAM_CACHE_MAX = 30;
+const streamCache = new Map();
+const streamInFlight = new Map();
+const SEARCH_CACHE_TTL_MS = 2 * 60 * 1000;
+const SEARCH_CACHE_MAX = 40;
+const searchCache = new Map();
+const sseClients = new Set();
+let sseKeepaliveTimer = null;
+let sseBroadcastTimer = null;
+
+function checkMpvAvailable() {
+  try {
+    const resolved = path.isAbsolute(CONFIG.mpvPath)
+      ? CONFIG.mpvPath
+      : path.join(ROOT, CONFIG.mpvPath);
+    if (fs.existsSync(resolved)) return true;
+  } catch {}
+  for (const dir of PATH_STATE.entries) {
+    try {
+      if (fs.existsSync(path.join(dir, "mpv.exe")) || fs.existsSync(path.join(dir, "mpv"))) {
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+function clearMpvIdleTimer() {
+  if (mpvIdleTimer) {
+    clearTimeout(mpvIdleTimer);
+    mpvIdleTimer = null;
+  }
+}
+
+function scheduleMpvIdleShutdown(delayMs) {
+  clearMpvIdleTimer();
+  const wait = typeof delayMs === "number" ? delayMs : CONFIG.mpvIdleSeconds * 1000;
+  mpvIdleTimer = setTimeout(() => {
+    mpvIdleTimer = null;
+    if (!mpvReady || !mpv) return;
+    const active = !!currentTrack && !isPaused;
+    if (active) return;
+    log("mpv idle shutdown after " + Math.round(wait / 1000) + "s");
+    mpv.stop();
+    broadcastState();
+  }, wait);
+  if (typeof mpvIdleTimer.unref === "function") mpvIdleTimer.unref();
+}
+
+function mpvStatusLabel() {
+  if (mpvReady) return "running";
+  if (mpvError) return "error";
+  return mpvAvailable ? "standby" : "missing";
+}
+
+function broadcastState() {
+  if (!sseClients.size) return;
+  if (sseBroadcastTimer) return;
+  sseBroadcastTimer = setTimeout(async () => {
+    sseBroadcastTimer = null;
+    if (!sseClients.size) return;
+    try {
+      const payload = await state();
+      const frame = "event: state\ndata: " + JSON.stringify(payload) + "\n\n";
+      for (const client of sseClients) {
+        try { client.write(frame); } catch { sseClients.delete(client); }
+      }
+    } catch {}
+  }, 25);
+}
+
+function ensureSseKeepalive() {
+  if (sseKeepaliveTimer || !sseClients.size) return;
+  sseKeepaliveTimer = setInterval(() => {
+    if (!sseClients.size) {
+      clearInterval(sseKeepaliveTimer);
+      sseKeepaliveTimer = null;
+      return;
+    }
+    for (const client of sseClients) {
+      try { client.write(": keepalive\n\n"); } catch { sseClients.delete(client); }
+    }
+  }, 25000);
+  if (typeof sseKeepaliveTimer.unref === "function") sseKeepaliveTimer.unref();
+}
+
+let logBytes = 0;
+try { logBytes = fs.statSync(LOG_FILE).size; } catch { logBytes = 0; }
+let logChain = Promise.resolve();
 
 function log(...args) {
   const line = "[ytpanel] " + args.map((value) => {
@@ -243,10 +338,15 @@ function log(...args) {
     try { return JSON.stringify(value); } catch { return String(value); }
   }).join(" ");
   console.log(line);
-  try {
-    if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > 2 * 1024 * 1024) fs.writeFileSync(LOG_FILE, "");
-    fs.appendFileSync(LOG_FILE, line + "\n");
-  } catch {}
+  const chunk = line + "\n";
+  const bytes = Buffer.byteLength(chunk, "utf8");
+  const truncateFirst = logBytes + bytes > 2 * 1024 * 1024;
+  logBytes = truncateFirst ? bytes : logBytes + bytes;
+  logChain = logChain
+    .then(() => truncateFirst
+      ? fs.promises.writeFile(LOG_FILE, chunk, "utf8")
+      : fs.promises.appendFile(LOG_FILE, chunk, "utf8"))
+    .catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -370,17 +470,150 @@ async function readVersion() {
   }
 }
 
+function parseDurationText(str) {
+  if (!str) return 0;
+  const parts = String(str).trim().split(":").map(Number);
+  if (!parts.length || parts.some(Number.isNaN)) return 0;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+function extractYouTubeVideoId(rawUrl) {
+  const text = String(rawUrl || "").trim();
+  if (!text) return "";
+  try {
+    const u = new URL(text);
+    const host = u.hostname.replace(/^www\.|^m\.|^music\./i, "").toLowerCase();
+    if (host === "youtu.be") {
+      const id = u.pathname.replace(/^\/+/, "").split("/")[0];
+      return /^[\w-]{11}$/.test(id) ? id : "";
+    }
+    if (host === "youtube.com") {
+      const v = u.searchParams.get("v");
+      if (v && /^[\w-]{11}$/.test(v)) return v;
+      const m = u.pathname.match(/^\/(?:shorts|embed|live)\/([\w-]{11})/);
+      if (m) return m[1];
+    }
+  } catch {}
+  return "";
+}
+
+function collectInnertubeVideos(node, out, limit) {
+  if (!node || typeof node !== "object" || out.length >= limit) return;
+  if (node.videoRenderer && node.videoRenderer.videoId) {
+    const v = node.videoRenderer;
+    const title = (v.title && Array.isArray(v.title.runs) ? v.title.runs.map((r) => r.text).join("") : (v.title && v.title.simpleText)) || "Unknown";
+    const uploader = (v.ownerText && v.ownerText.runs && v.ownerText.runs[0] && v.ownerText.runs[0].text) ||
+      (v.longBylineText && v.longBylineText.runs && v.longBylineText.runs[0] && v.longBylineText.runs[0].text) || "";
+    const durText = (v.lengthText && (v.lengthText.simpleText || (Array.isArray(v.lengthText.runs) ? v.lengthText.runs.map((r) => r.text).join("") : ""))) || "";
+    const thumbs = (v.thumbnail && Array.isArray(v.thumbnail.thumbnails)) ? v.thumbnail.thumbnails : [];
+    const thumbnail = thumbs.length ? thumbs[thumbs.length - 1].url : ("https://i.ytimg.com/vi/" + v.videoId + "/mqdefault.jpg");
+    out.push(normalizeTrack({
+      id: v.videoId,
+      title,
+      uploader,
+      duration: parseDurationText(durText),
+      thumbnail,
+      webpage_url: "https://www.youtube.com/watch?v=" + v.videoId,
+    }));
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectInnertubeVideos(item, out, limit);
+      if (out.length >= limit) break;
+    }
+  } else {
+    for (const key of Object.keys(node)) {
+      collectInnertubeVideos(node[key], out, limit);
+      if (out.length >= limit) break;
+    }
+  }
+}
+
+async function innertubeSearch(query, limit) {
+  const res = await fetch("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0" },
+    body: JSON.stringify({
+      context: { client: { clientName: "WEB", clientVersion: "2.20260101.00.00", hl: "en", gl: "US" } },
+      query,
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) throw new Error("InnerTube search HTTP " + res.status);
+  const data = await res.json();
+  const items = [];
+  collectInnertubeVideos(data, items, limit);
+  if (!items.length) throw new Error("InnerTube returned no results");
+  return items;
+}
+
+async function innertubeMetadata(videoId, url) {
+  const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      videoId,
+      context: {
+        client: {
+          clientName: "IOS",
+          clientVersion: "20.10.4",
+          deviceMake: "Apple",
+          deviceModel: "iPhone16,2",
+          osName: "iPhone",
+          osVersion: "18.3.2.22D82",
+          hl: "en",
+          gl: "US",
+        },
+      },
+      contentCheckOk: true,
+      racyCheckOk: true,
+    }),
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!res.ok) throw new Error("InnerTube player HTTP " + res.status);
+  const data = await res.json();
+  const d = data && data.videoDetails;
+  if (!d || !d.videoId) throw new Error("InnerTube missing videoDetails");
+  const thumbs = (d.thumbnail && Array.isArray(d.thumbnail.thumbnails)) ? d.thumbnail.thumbnails : [];
+  return normalizeTrack({
+    id: d.videoId,
+    title: d.title || "Unknown",
+    uploader: d.author || "",
+    duration: Number(d.lengthSeconds) || 0,
+    thumbnail: thumbs.length ? thumbs[thumbs.length - 1].url : "",
+    webpage_url: "https://www.youtube.com/watch?v=" + d.videoId,
+  }, url);
+}
+
 async function search(query) {
   const q = String(query || "").trim();
   if (!q) throw new Error("search query is empty");
-  const out = await runYtdlp([
-    "--no-warnings",
-    "--skip-download",
-    "--flat-playlist",
-    "--dump-single-json",
-    "ytsearch" + CONFIG.searchLimit + ":" + q,
-  ]);
-  return normalizeSearch(JSON.parse(out), CONFIG.searchLimit);
+  const cacheKey = q.toLowerCase() + "::" + CONFIG.searchLimit;
+  const cached = searchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.items;
+  if (cached) searchCache.delete(cacheKey);
+
+  let items = null;
+  try {
+    items = await innertubeSearch(q, CONFIG.searchLimit);
+  } catch (err) {
+    log("innertube search fallback to yt-dlp: " + (err && err.message ? err.message : String(err)));
+    const out = await runYtdlp([
+      "--no-warnings",
+      "--skip-download",
+      "--flat-playlist",
+      "--dump-single-json",
+      "ytsearch" + CONFIG.searchLimit + ":" + q,
+    ]);
+    items = normalizeSearch(JSON.parse(out), CONFIG.searchLimit);
+  }
+  if (searchCache.size >= SEARCH_CACHE_MAX) {
+    const oldest = searchCache.keys().next().value;
+    if (oldest) searchCache.delete(oldest);
+  }
+  searchCache.set(cacheKey, { items, expiresAt: Date.now() + SEARCH_CACHE_TTL_MS });
+  return items;
 }
 
 function isPlaylistUrl(url) {
@@ -402,6 +635,14 @@ async function resolvePlaylist(url) {
 }
 
 async function resolveSingle(url) {
+  const videoId = extractYouTubeVideoId(url);
+  if (videoId) {
+    try {
+      return [await innertubeMetadata(videoId, url)];
+    } catch (err) {
+      log("innertube metadata fallback to yt-dlp: " + (err && err.message ? err.message : String(err)));
+    }
+  }
   const out = await runYtdlp([
     "--no-warnings",
     "--skip-download",
@@ -418,6 +659,19 @@ async function resolveSingle(url) {
 
 async function resolveInput(input) {
   const body = input || {};
+  if (body.track && typeof body.track === "object" && (body.track.videoId || body.track.url)) {
+    const t = body.track;
+    const normalized = normalizeTrack({
+      id: t.videoId || t.id || extractYouTubeVideoId(t.url),
+      title: t.title || "Unknown",
+      artist: t.artist || "",
+      album: t.album || "",
+      duration: Number(t.duration) || 0,
+      thumbnail: t.thumbnail || "",
+      webpage_url: t.url || "",
+    }, t.url || "");
+    return { tracks: [normalized], start: 0 };
+  }
   if (body.query) {
     const items = await search(body.query);
     if (!items.length) throw new Error("no search results");
@@ -469,6 +723,19 @@ function handleMpvLine(line) {
     else pending.resolve(message.data);
     return;
   }
+  if (message.event === "property-change") {
+    if (message.name === "pause") {
+      mpvCached.pause = message.data === true;
+      isPaused = mpvCached.pause;
+      if (isPaused) scheduleMpvIdleShutdown();
+      else clearMpvIdleTimer();
+      broadcastState();
+    } else if (message.name === "duration") {
+      mpvCached.duration = typeof message.data === "number" ? message.data : null;
+      broadcastState();
+    }
+    return;
+  }
   if (message.event === "end-file" && message.reason === "eof") {
     onTrackEnded();
   }
@@ -516,9 +783,15 @@ class MpvClient {
       this.rejectPending(new Error(mpvError));
     });
     this.proc.on("exit", (code) => {
+      const intentional = !this.proc;
       mpvReady = false;
-      mpvError = "mpv exited" + (code == null ? "" : " (" + code + ")");
-      this.rejectPending(new Error(mpvError));
+      mpvCached.pause = null;
+      mpvCached.duration = null;
+      if (!intentional) {
+        mpvError = "mpv exited" + (code == null ? "" : " (" + code + ")");
+      }
+      this.rejectPending(new Error(mpvError || "mpv stopped"));
+      broadcastState();
     });
     try {
       this.socket = await connectMpv(50, 100);
@@ -528,6 +801,10 @@ class MpvClient {
     }
     this.attachSocket(this.socket);
     mpvReady = true;
+    mpvCached.pause = null;
+    mpvCached.duration = null;
+    this.command(["observe_property", 1, "pause"]).catch(() => {});
+    this.command(["observe_property", 2, "duration"]).catch(() => {});
     log("mpv connected at " + pipe);
   }
 
@@ -544,6 +821,8 @@ class MpvClient {
     });
     this.socket.on("close", () => {
       mpvReady = false;
+      mpvCached.pause = null;
+      mpvCached.duration = null;
       this.rejectPending(new Error("mpv IPC closed"));
     });
   }
@@ -582,50 +861,110 @@ class MpvClient {
   }
 
   async load(url) {
+    mpvCached.duration = null;
     await this.command(["loadfile", url, "replace"]);
     await this.set("pause", false);
+    mpvCached.pause = false;
   }
 
   stop() {
-    if (this.proc && !this.proc.killed) {
-      try { this.proc.kill(); } catch {}
-    }
+    clearMpvIdleTimer();
+    const proc = this.proc;
     this.proc = null;
+    if (this.socket) {
+      try { this.socket.destroy(); } catch {}
+    }
     this.socket = null;
     mpvReady = false;
+    mpvError = "";
+    mpvCached.pause = null;
+    mpvCached.duration = null;
+    if (proc && !proc.killed) {
+      try { proc.kill(); } catch {}
+    }
   }
 }
 
-async function getStreamUrl(track) {
-  const url = track.videoId
+function streamCacheKey(track) {
+  return track && track.videoId
     ? "https://www.youtube.com/watch?v=" + track.videoId
-    : track.url;
+    : String((track && track.url) || "").trim();
+}
+
+async function getStreamUrl(track, options) {
+  const url = streamCacheKey(track);
   if (!url) throw new Error("track has no URL");
-  const out = await runYtdlp([
-    "--no-warnings",
-    "--no-playlist",
-    "-g",
-    "-f",
-    "bestaudio/best",
-    url,
-  ], 120000);
-  const stream = out.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
-  if (!stream) throw new Error("yt-dlp returned no audio URL");
-  return stream;
+  const bypass = !!(options && options.bypassCache);
+  const now = Date.now();
+  if (!bypass) {
+    const cached = streamCache.get(url);
+    if (cached && cached.expiresAt > now) return cached.url;
+    if (cached) streamCache.delete(url);
+    const pending = streamInFlight.get(url);
+    if (pending) return pending;
+  }
+  const job = (async () => {
+    const out = await runYtdlp([
+      "--no-warnings",
+      "--no-playlist",
+      "-g",
+      "-f",
+      "bestaudio/best",
+      url,
+    ], 120000);
+    const stream = out.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+    if (!stream) throw new Error("yt-dlp returned no audio URL");
+    if (streamCache.size >= STREAM_CACHE_MAX) {
+      const oldest = streamCache.keys().next().value;
+      if (oldest) streamCache.delete(oldest);
+    }
+    streamCache.set(url, { url: stream, expiresAt: Date.now() + STREAM_CACHE_TTL_MS });
+    return stream;
+  })();
+  streamInFlight.set(url, job);
+  try {
+    return await job;
+  } finally {
+    if (streamInFlight.get(url) === job) streamInFlight.delete(url);
+  }
+}
+
+function prefetchNextTrack() {
+  const next = queue.index >= 0 ? queue.items[queue.index + 1] : null;
+  if (!next) return;
+  const key = streamCacheKey(next);
+  if (!key) return;
+  const cached = streamCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return;
+  if (streamInFlight.has(key)) return;
+  getStreamUrl(next).catch(() => {});
 }
 
 async function playTrack(track) {
   if (!track) throw new Error("nothing to play");
+  clearMpvIdleTimer();
   const generation = ++playGeneration;
-  const stream = await getStreamUrl(track);
+  const key = streamCacheKey(track);
+  const wasCached = streamCache.has(key);
+  let stream = await getStreamUrl(track);
   if (generation !== playGeneration) return;
   if (!mpv) mpv = new MpvClient();
-  await mpv.load(stream);
+  try {
+    await mpv.load(stream);
+  } catch (err) {
+    if (!wasCached) throw err;
+    streamCache.delete(key);
+    stream = await getStreamUrl(track, { bypassCache: true });
+    if (generation !== playGeneration) return;
+    await mpv.load(stream);
+  }
   if (generation !== playGeneration) return;
   await mpv.set("volume", volume);
   currentTrack = track;
   pausedPosition = 0;
   isPaused = false;
+  prefetchNextTrack();
+  broadcastState();
 }
 
 async function playCurrent() {
@@ -634,6 +973,8 @@ async function playCurrent() {
     currentTrack = null;
     isPaused = false;
     pausedPosition = 0;
+    scheduleMpvIdleShutdown();
+    broadcastState();
     return null;
   }
   await playTrack(track);
@@ -651,10 +992,13 @@ async function onTrackEnded() {
       currentTrack = null;
       isPaused = false;
       pausedPosition = 0;
+      scheduleMpvIdleShutdown();
+      broadcastState();
     }
   } catch (error) {
     log("advance failed:", error.message);
     mpvError = error.message;
+    broadcastState();
   } finally {
     setTimeout(() => { advancing = false; }, 750);
   }
@@ -666,12 +1010,29 @@ async function state() {
   let duration = track ? track.duration : 0;
   let playing = false;
   if (mpvReady && mpv) {
-    const pos = await mpv.get("time-pos");
-    const dur = await mpv.get("duration");
-    if (typeof pos === "number") position = pos;
-    if (typeof dur === "number") duration = dur;
-    const pause = await mpv.get("pause");
-    isPaused = pause === true;
+    if (mpvCached.pause === null) {
+      const [pos, dur, pause] = await Promise.all([
+        track ? mpv.get("time-pos") : Promise.resolve(null),
+        track ? mpv.get("duration") : Promise.resolve(null),
+        mpv.get("pause"),
+      ]);
+      if (typeof pos === "number") position = pos;
+      if (typeof dur === "number") {
+        duration = dur;
+        mpvCached.duration = dur;
+      }
+      mpvCached.pause = pause === true;
+      isPaused = mpvCached.pause;
+    } else {
+      isPaused = mpvCached.pause;
+      if (typeof mpvCached.duration === "number" && mpvCached.duration > 0) {
+        duration = mpvCached.duration;
+      }
+      if (track && !isPaused) {
+        const pos = await mpv.get("time-pos");
+        if (typeof pos === "number") position = pos;
+      }
+    }
     playing = !!track && !isPaused;
   }
   return {
@@ -686,6 +1047,8 @@ async function state() {
     shuffle: queue.shuffle,
     queue: queue.toJSON(),
     mpv: mpvReady,
+    mpvAvailable,
+    mpvState: mpvStatusLabel(),
     mpvError,
     ytdlp: ytdlpVersion,
   };
@@ -807,6 +1170,7 @@ async function stopSelftestPlayback(previousVolume, label) {
   if (!mpv) return;
   try { await mpv.command(["stop"]); } catch (error) { log("selftest " + label + ": stop failed: " + error.message); }
   try { await mpv.set("volume", previousVolume); } catch (error) { log("selftest " + label + ": volume restore failed: " + error.message); }
+  scheduleMpvIdleShutdown(30000);
 }
 
 async function runLocalSelftestOnce() {
@@ -987,8 +1351,10 @@ function readBody(req) {
   });
 }
 
-function authorized(req) {
-  return String(req.headers["x-panel-token"] || "") === CONFIG.token;
+function authorized(req, parsedUrl) {
+  if (String(req.headers["x-panel-token"] || "") === CONFIG.token) return true;
+  if (parsedUrl && String(parsedUrl.searchParams.get("token") || "") === CONFIG.token) return true;
+  return false;
 }
 
 async function handle(req, res) {
@@ -996,27 +1362,50 @@ async function handle(req, res) {
     json(res, 204, {});
     return;
   }
-  if (!authorized(req)) {
+  const url = new URL(req.url, "http://127.0.0.1");
+  if (!authorized(req, url)) {
     json(res, 401, { error: "unauthorized: set the panel token in settings" });
     return;
   }
-  const url = new URL(req.url, "http://127.0.0.1");
   const route = url.pathname.replace(/\/+$/, "") || "/";
   const method = req.method || "GET";
 
   try {
     if (method === "GET" && route === "/") {
-      json(res, 200, { name: "youtube-panel-sidecar", version: 1 });
+      json(res, 200, { name: "youtube-panel-sidecar", version: 2, sse: true, innertube: true, lazyMpv: true });
       return;
     }
     if (method === "GET" && route === "/health") {
       json(res, 200, {
         ok: true,
         mpv: mpvReady,
+        mpvAvailable,
+        mpvState: mpvStatusLabel(),
         mpvError,
         ytdlp: ytdlpVersion,
         port: CONFIG.port,
       });
+      return;
+    }
+    if (method === "GET" && route === "/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Content-Type, X-Panel-Token",
+      });
+      res.write("retry: 2000\n\n");
+      sseClients.add(res);
+      ensureSseKeepalive();
+      req.on("close", () => {
+        sseClients.delete(res);
+      });
+      try {
+        const snapshot = await state();
+        res.write("event: state\ndata: " + JSON.stringify(snapshot) + "\n\n");
+      } catch {}
       return;
     }
     if (method === "GET" && route === "/selftest") {
@@ -1068,12 +1457,15 @@ async function handle(req, res) {
     if (route === "/queue/add") {
       const input = await resolveInput(body);
       for (const track of input.tracks) queue.add(track, !!body.next);
-      json(res, 200, { ok: true, tracks: input.tracks, queue: queue.toJSON() });
+      prefetchNextTrack();
+      broadcastState();
+      json(res, 200, { ok: true, tracks: input.tracks, queue: queue.toJSON(), state: await state() });
       return;
     }
     if (route === "/queue/remove") {
       const removed = queue.remove(Number(body.index));
-      json(res, 200, { ok: true, removed, queue: queue.toJSON() });
+      broadcastState();
+      json(res, 200, { ok: true, removed, queue: queue.toJSON(), state: await state() });
       return;
     }
     if (route === "/jump") {
@@ -1092,21 +1484,38 @@ async function handle(req, res) {
       const pos = await mpv.get("time-pos");
       if (typeof pos === "number") pausedPosition = pos;
       await mpv.set("pause", true);
+      mpvCached.pause = true;
       isPaused = true;
+      scheduleMpvIdleShutdown();
+      broadcastState();
       json(res, 200, await state());
       return;
     }
     if (route === "/resume") {
-      if (!mpvReady || !mpv) throw new Error("mpv is not running");
+      if (!mpvReady || !mpv) {
+        const current = queue.current() || currentTrack;
+        if (!current) throw new Error("nothing to resume");
+        const resumeAt = pausedPosition;
+        await playTrack(current);
+        if (resumeAt > 0.5 && mpvReady && mpv) {
+          try { await mpv.command(["seek", resumeAt, "absolute"]); pausedPosition = resumeAt; } catch {}
+        }
+        broadcastState();
+        json(res, 200, await state());
+        return;
+      }
+      clearMpvIdleTimer();
       await mpv.set("pause", false);
+      mpvCached.pause = false;
       isPaused = false;
+      broadcastState();
       json(res, 200, await state());
       return;
     }
     if (route === "/next") {
       const track = queue.next(false);
       if (track) await playTrack(track);
-      else if (mpvReady && mpv) { try { await mpv.command(["stop"]); } catch {} currentTrack = null; }
+      else if (mpvReady && mpv) { try { await mpv.command(["stop"]); } catch {} currentTrack = null; scheduleMpvIdleShutdown(); broadcastState(); }
       json(res, 200, { ok: true, track, state: await state() });
       return;
     }
@@ -1118,27 +1527,33 @@ async function handle(req, res) {
     }
     if (route === "/seek") {
       if (!mpvReady || !mpv) throw new Error("mpv is not running");
+      clearMpvIdleTimer();
       const seconds = Math.max(0, Number(body.seconds) || 0);
       await mpv.command(["seek", seconds, "absolute"]);
       pausedPosition = seconds;
+      broadcastState();
       json(res, 200, await state());
       return;
     }
     if (route === "/volume") {
       volume = Math.max(0, Math.min(100, Number(body.percent) || 0));
       if (mpvReady && mpv) await mpv.set("volume", volume);
+      broadcastState();
       json(res, 200, { ok: true, volume });
       return;
     }
     if (route === "/shuffle") {
       const shuffle = queue.shuffleUpcoming();
-      json(res, 200, { ok: true, shuffle, queue: queue.toJSON() });
+      prefetchNextTrack();
+      broadcastState();
+      json(res, 200, { ok: true, shuffle, queue: queue.toJSON(), state: await state() });
       return;
     }
     if (route === "/repeat") {
       if (body.state && ["off", "all", "one"].includes(body.state)) queue.repeat = body.state;
       else queue.cycleRepeat();
-      json(res, 200, { ok: true, repeat: queue.repeat });
+      broadcastState();
+      json(res, 200, { ok: true, repeat: queue.repeat, state: await state() });
       return;
     }
     if (route === "/stop") {
@@ -1148,8 +1563,10 @@ async function handle(req, res) {
       pausedPosition = 0;
       if (mpvReady && mpv) {
         try { await mpv.command(["stop"]); } catch {}
+        scheduleMpvIdleShutdown();
       }
-      json(res, 200, { ok: true });
+      broadcastState();
+      json(res, 200, { ok: true, state: await state() });
       return;
     }
     if (route === "/clear") {
@@ -1159,8 +1576,10 @@ async function handle(req, res) {
       pausedPosition = 0;
       if (mpvReady && mpv) {
         try { await mpv.command(["stop"]); } catch {}
+        scheduleMpvIdleShutdown();
       }
-      json(res, 200, { ok: true, queue: queue.toJSON() });
+      broadcastState();
+      json(res, 200, { ok: true, queue: queue.toJSON(), state: await state() });
       return;
     }
     json(res, 404, { error: "not found" });
@@ -1180,7 +1599,8 @@ server.on("error", (error) => {
 });
 
 server.listen(CONFIG.port, "127.0.0.1", async () => {
-  log("listening on http://127.0.0.1:" + CONFIG.port);
+  mpvAvailable = checkMpvAvailable();
+  log("listening on http://127.0.0.1:" + CONFIG.port + " (lazy mpv=" + mpvStatusLabel() + ", sse=on, innertube=on)");
   log("token=" + CONFIG.token + "  mpv=" + CONFIG.mpvPath + "  yt-dlp=" + CONFIG.ytdlpPath);
   log("PATH=" + PATH_STATE.safe);
   log("ffmpeg=" + (PATH_STATE.ffmpegDir || "not found") + " (" + PATH_STATE.ffmpegSource + ")");
@@ -1189,8 +1609,6 @@ server.listen(CONFIG.port, "127.0.0.1", async () => {
   }
   await readVersion();
   log("yt-dlp=" + ytdlpVersion);
-  if (!mpv) mpv = new MpvClient();
-  try { await mpv.start(); } catch (error) { log(error.message); }
 });
 
 process.on("SIGINT", () => {
