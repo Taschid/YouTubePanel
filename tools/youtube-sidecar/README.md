@@ -1,9 +1,6 @@
-# YouTubePanel sidecar
+# YouTubePanel local audio helper (sidecar)
 
-Local HTTP service for the `YouTubePanel` BetterDiscord plugin. It wraps
-[`yt-dlp`](https://github.com/yt-dlp/yt-dlp) for search/metadata and
-[`mpv`](https://mpv.io/) for audio playback, so the Discord renderer only needs
-`fetch` to `127.0.0.1`.
+Lightweight local HTTP + SSE service for the **YouTubePanel** BetterDiscord plugin. It handles fast direct YouTube search (with [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) stream resolution & fallback), pushes real-time updates to Discord over `/events`, and runs [`mpv`](https://mpv.io/) on demand—automatically sleeping when idle to keep memory usage low.
 
 ## Requirements
 

@@ -1,6 +1,6 @@
 /**
  * @name YouTubePanel
- * @description Docked YouTube / YouTube Music controller for Discord, driven by a local yt-dlp + mpv sidecar.
+ * @description Search, queue, and listen to YouTube right inside Discord with fast search, smooth controls, and one-click music bot commands.
  * @version 2.0.0
  * @author Taschid
  * @authorId 0
